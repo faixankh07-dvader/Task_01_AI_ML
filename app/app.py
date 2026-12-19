@@ -10,12 +10,14 @@ The app reads the cleaned dataset exported by the notebook
 (dataset/cleaned_data.csv.gz), so it always matches the analysis.
 """
 
+import textwrap
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 import streamlit as st
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 st.set_page_config(page_title="Online retail dashboard", layout="wide")
 
@@ -36,6 +38,23 @@ COLUMN_INFO = {
     "Total_Price": "Quantity x Unit_Price (revenue of the line)",
 }
 BASE_COLS = list(COLUMN_INFO)
+PARTIAL_MONTH = pd.Timestamp("2011-12-01")  # the data ends on 9 December 2011
+
+
+def hbar(series: pd.Series, xlabel: str, ylabel: str):
+    """Horizontal bar chart with the largest value at the top and full labels."""
+    labels = [textwrap.shorten(str(name), width=36, placeholder="...") for name in series.index]
+    fig, ax = plt.subplots(figsize=(6.5, max(3.0, 0.4 * len(series) + 1.2)))
+    ax.barh(labels[::-1], series.to_numpy()[::-1], color="steelblue")
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.tick_params(axis="y", labelsize=8)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    fig.tight_layout()
+    return fig
 
 
 @st.cache_data(show_spinner="Loading data...")
@@ -162,11 +181,21 @@ with tab_time:
     }
     measure = st.selectbox("Monthly measure", list(measures))
     column, func = measures[measure]
+    include_partial = st.checkbox(
+        "Include the partial month at the end (December 2011)",
+        value=False,
+        help="The data ends on 9 December 2011, so that month looks like a sharp drop.",
+    )
     monthly = fdf.groupby("Month")[column].agg(func).rename(measure)
+    if not include_partial:
+        trimmed = monthly[monthly.index < PARTIAL_MONTH]
+        if not trimmed.empty:
+            monthly = trimmed
+    monthly.index = monthly.index.strftime("%Y-%m")
 
     st.subheader(f"{measure} by month")
     st.line_chart(monthly, x_label="Month", y_label=measure)
-    st.caption("December 2011 is a partial month: the data ends on 9 December.")
+    st.caption("December 2011 covers only 1 to 9 December, so it is hidden unless you tick the box above.")
 
     st.subheader("Order lines by day of the week")
     weekday = (
@@ -188,7 +217,9 @@ with tab_rank:
         top_products = (
             fdf.groupby("Product_Description")[rank_col].sum().nlargest(top_n).rename(rank_by)
         )
-        st.bar_chart(top_products, horizontal=True, x_label=rank_by, y_label="Product")
+        fig = hbar(top_products, rank_by, "Product")
+        st.pyplot(fig)
+        plt.close(fig)
 
     with right:
         st.subheader("Top countries by revenue")
@@ -206,7 +237,9 @@ with tab_rank:
             top_countries = (
                 countries_df.groupby("Country")["Total_Price"].sum().nlargest(top_n).rename("Revenue")
             )
-            st.bar_chart(top_countries, horizontal=True, x_label="Revenue", y_label="Country")
+            fig = hbar(top_countries, "Revenue", "Country")
+            st.pyplot(fig)
+            plt.close(fig)
         st.caption("'Unspecified' and 'European Community' are not real countries and are left out.")
 
     st.subheader("Top customers by revenue")
@@ -250,7 +283,9 @@ with tab_stats:
     ax.set_title(f"Distribution of {variable.replace('_', ' ')}")
     ax.set_xlabel(variable.replace("_", " "))
     ax.set_ylabel("Number of order lines")
-    st.pyplot(fig)
+    _, hist_col, _ = st.columns([1, 4, 1])
+    with hist_col:
+        st.pyplot(fig)
     plt.close(fig)
 
     st.subheader("Correlation")
@@ -262,7 +297,9 @@ with tab_stats:
     fig, ax = plt.subplots(figsize=(6, 4))
     sns.heatmap(corr, annot=True, fmt=".2f", cmap="coolwarm", vmin=-1, vmax=1, ax=ax)
     ax.set_title(f"{method} correlation")
-    st.pyplot(fig)
+    _, heat_col, _ = st.columns([1, 3, 1])
+    with heat_col:
+        st.pyplot(fig)
     plt.close(fig)
     st.caption(
         "Total_Price is Quantity x Unit_Price, so its correlations with those two "
